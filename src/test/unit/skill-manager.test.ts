@@ -4,14 +4,14 @@ import * as path from 'node:path';
 import { after, describe, test } from 'node:test';
 import { createGit } from '../../VsCodeExtension/core/git.ts';
 import { inspectRemote, resolveSpec, SkillDirtyError, SkillManager } from '../../VsCodeExtension/core/skillManager.ts';
-import type { SkillSpec } from '../../VsCodeExtension/core/types.ts';
+import type { GitSkillSpec } from '../../VsCodeExtension/core/types.ts';
 import { git, Sandbox } from '../helpers.ts';
 
 const sandbox = new Sandbox();
 after(() => sandbox.cleanup());
 const run = createGit();
 
-async function installLatest(manager: SkillManager, name: string, spec: SkillSpec) {
+async function installLatest(manager: SkillManager, name: string, spec: GitSkillSpec) {
     const resolved = resolveSpec(spec, await manager.lsRemote(spec.repository));
     return { resolved, ...(await manager.install(name, spec, resolved)) };
 }
@@ -20,7 +20,7 @@ describe('SkillManager', () => {
     test('installs a skill as a shallow detached checkout and updates it on new commits', async () => {
         const remote = sandbox.remote('writer', { 'SKILL.md': '# Writer v1\n' });
         const manager = new SkillManager(run, sandbox.path('repo1', 'mindSkills'));
-        const spec: SkillSpec = { repository: remote.url, kind: 'default' };
+        const spec: GitSkillSpec = { repository: remote.url, kind: 'default' };
 
         const first = await installLatest(manager, 'writer', spec);
         assert.equal(first.outcome, 'installed');
@@ -79,7 +79,7 @@ describe('SkillManager', () => {
     test('never overwrites local modifications', async () => {
         const remote = sandbox.remote('precious', { 'SKILL.md': 'original\n' });
         const manager = new SkillManager(run, sandbox.path('repo4', 'mindSkills'));
-        const spec: SkillSpec = { repository: remote.url, kind: 'default' };
+        const spec: GitSkillSpec = { repository: remote.url, kind: 'default' };
         await installLatest(manager, 'precious', spec);
         writeFileSync(path.join(manager.pathFor('precious'), 'SKILL.md'), 'my local tweak\n');
         remote.commit({ 'SKILL.md': 'upstream change\n' }, 'upstream');

@@ -1,14 +1,14 @@
 {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "MindPool skill.json",
-    "description": "Skills shared by the team. Each entry is downloaded via git into the non-versioned mindSkills/ folder.",
+    "description": "Skills shared by the team. Each entry is downloaded via git into the non-versioned mindSkills/ folder, or is a folder of this repository (\"path\").",
     "type": "object",
     "properties": {
         "name": { "type": "string", "description": "Name of the team skill pool." },
         "description": { "type": "string" },
         "skills": {
             "type": "object",
-            "description": "Skill name → git source, like dependencies in a package.json.",
+            "description": "Skill name → git source or folder of this repository, like dependencies in a package.json.",
             "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$" },
             "additionalProperties": {
                 "oneOf": [
@@ -32,6 +32,19 @@
                             { "required": ["version"], "not": { "anyOf": [{ "required": ["branch"] }, { "required": ["tag"] }] } },
                             { "not": { "anyOf": [{ "required": ["branch"] }, { "required": ["tag"] }, { "required": ["version"] }] } }
                         ],
+                        "additionalProperties": false
+                    },
+                    {
+                        "type": "object",
+                        "description": "A local skill: a folder committed in this team repository. Nothing is downloaded; it is versioned with the repository.",
+                        "required": ["path"],
+                        "properties": {
+                            "path": {
+                                "type": "string",
+                                "description": "Folder relative to the repository root that holds the SKILL.md (or one sub-folder per skill), e.g. skills/release-notes. It must stay inside the repository and outside mindSkills/.",
+                                "examples": ["skills/release-notes"]
+                            }
+                        },
                         "additionalProperties": false
                     }
                 ]

@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { NETWORK_TIMEOUT_MS, parseLsRemote, type GitExec, type RemoteRefs } from './git.ts';
 import { latestStable, maxSatisfying, newerStable, parseVersion } from './semver.ts';
-import type { RemoteInfo, SkillSpec } from './types.ts';
+import type { GitSkillSpec, RemoteInfo } from './types.ts';
 import { isInside, isSafeName, validateGitUrl } from './validation.ts';
 
 export interface ResolvedSkill {
@@ -40,7 +40,7 @@ function findTag(refs: RemoteRefs, tag: string): string | undefined {
 }
 
 /** Pure resolution of a skill spec against the remote refs. Throws with a helpful message. */
-export function resolveSpec(spec: SkillSpec, refs: RemoteRefs): ResolvedSkill {
+export function resolveSpec(spec: GitSkillSpec, refs: RemoteRefs): ResolvedSkill {
     const tagNames = [...refs.tags.keys()];
     const fromTag = (tag: string): ResolvedSkill => ({
         commit: refs.tags.get(tag) as string,
@@ -167,7 +167,7 @@ export class SkillManager {
         return out.trim().length > 0;
     }
 
-    async install(name: string, spec: SkillSpec, resolved: ResolvedSkill): Promise<{ outcome: InstallOutcome; commit: string }> {
+    async install(name: string, spec: GitSkillSpec, resolved: ResolvedSkill): Promise<{ outcome: InstallOutcome; commit: string }> {
         const dir = this.pathFor(name);
         const gitDir = path.join(dir, '.git');
         let fresh = false;

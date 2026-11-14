@@ -54,7 +54,13 @@ export function parseWebviewMessage(value: unknown): WebviewToHost | undefined {
             return { type: 'inspectRemote', url: m['url'], requestId: m['requestId'], purpose: m['purpose'] };
         case 'addSkill': {
             const spec = m['spec'];
-            if (!str(m['name'], 100) || !isRecord(spec) || !str(spec['repository']) || !KINDS.includes(spec['kind'] as SkillRefKind)) {
+            if (!str(m['name'], 100) || !isRecord(spec)) {
+                return undefined;
+            }
+            if (spec['kind'] === 'local') {
+                return str(spec['path'], 1024) ? { type: 'addSkill', name: m['name'], spec: { kind: 'local', path: spec['path'] } } : undefined;
+            }
+            if (!str(spec['repository']) || !KINDS.includes(spec['kind'] as SkillRefKind)) {
                 return undefined;
             }
             if (spec['value'] !== undefined && !str(spec['value'], 255)) {

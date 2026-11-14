@@ -4,7 +4,7 @@ import type { PoolState, SkillStatus } from '../../VsCodeExtension/core/types.ts
 import { buildHtml, createNonce } from '../../VsCodeExtension/ui/html.ts';
 import { icon, ICON_NAMES } from '../../VsCodeExtension/ui/icons.ts';
 import { parseWebviewMessage } from '../../VsCodeExtension/ui/messages.ts';
-import { esc, initialUiState, initials, renderApp, type UiState } from '../../VsCodeExtension/ui/render.ts';
+import { esc, initialUiState, initials, localSkillPath, renderApp, skillDraftValid, type UiState } from '../../VsCodeExtension/ui/render.ts';
 import { overallStatus, prettyUrl, relativeTime, tildify } from '../../VsCodeExtension/ui/status.ts';
 
 const NOW = new Date('2026-11-03T12:00:00Z');
@@ -188,6 +188,44 @@ describe('renderApp', () => {
         assert.doesNotMatch(latest, /id="skill-add"[^>]* disabled/);
     });
 
+    test('a local skill: its folder, no install or reinstall, and a hint when it has uncommitted changes', () => {
+        const notes: SkillStatus = { name: 'notes', spec: { kind: 'local', path: 'skills/notes' }, path: '/home/me/pool/team-skills/skills/notes', health: 'ok' };
+        const state = readyState({ skills: [notes] });
+        let html = renderApp(state, ui(), NOW);
+        assert.match(html, /<div class="skill-sub" title="skills\/notes">skills\/notes · in this repository<\/div>/);
+        assert.match(html, /title="Reveal skills\/notes"/);
+        assert.doesNotMatch(html, /data-action="(updateSkill|reinstallSkill)" data-name="notes"/);
+        assert.doesNotMatch(html, /uncommitted changes/, 'the changes in readyState are outside skills/notes');
+
+        state.repo = { ...state.repo!, changes: [{ path: 'skills/notes/SKILL.md', kind: 'modified', staged: false, code: ' M' }] };
+        html = renderApp(state, ui(), NOW);
+        assert.match(html, /uncommitted changes/);
+
+        const broken = renderApp(readyState({ skills: [{ ...notes, health: 'error', error: 'skills/notes has no SKILL.md.' }] }), ui(), NOW);
+        assert.match(broken, /title="Check notes again"/);
+        assert.doesNotMatch(broken, /title="Reveal skills\/notes"/);
+
+        const filtered = renderApp(readyState({ skills: [...Array.from({ length: 6 }, (_, i): SkillStatus => ({ name: `s${i}`, path: `/x/${i}`, health: 'ok' })), notes] }), ui({ filter: 'skills/no' }), NOW);
+        assert.match(filtered, /data-skill="notes"/, 'the filter matches the folder');
+        assert.doesNotMatch(filtered, /data-skill="s1"/);
+    });
+
+    test('add-skill form: a folder of this repository needs a name and a folder', () => {
+        const base = initialUiState().skillDraft;
+        assert.equal(base.source, 'git', 'a git repository by default');
+        const html = renderApp(readyState(), ui({ addingSkill: true, skillDraft: { ...base, source: 'local', name: 'notes', path: 'skills/notes' } }), NOW);
+        assert.match(html, /aria-checked="true" class="seg active" data-action="skillSource" data-source="local"/);
+        assert.match(html, /id="skill-path"[^>]*value="skills\/notes"/);
+        assert.doesNotMatch(html, /id="skill-repository"/);
+        assert.doesNotMatch(html, /id="skill-add"[^>]* disabled/);
+        const noFolder = renderApp(readyState(), ui({ addingSkill: true, skillDraft: { ...base, source: 'local', name: 'notes', path: ' ' } }), NOW);
+        assert.match(noFolder, /id="skill-add"[^>]* disabled/);
+        assert.equal(localSkillPath(' notes '), 'skills/notes');
+        assert.equal(localSkillPath(''), '');
+        assert.equal(skillDraftValid({ ...base, source: 'local', name: 'n', path: 'skills/n' }), true);
+        assert.equal(skillDraftValid({ ...base, source: 'git', name: 'n', path: 'skills/n' }), false, 'git needs a repository');
+    });
+
     test('filter box appears for long skill lists and filters', () => {
         const many = Array.from({ length: 7 }, (_, i): SkillStatus => ({ name: `skill-${i}`, path: `/x/${i}`, health: 'ok', spec: { repository: `https://x/s${i}.git`, kind: 'default' } }));
         const html = renderApp(readyState({ skills: many }), ui({ filter: 'skill-3' }), NOW);
@@ -284,6 +322,11 @@ describe('parseWebviewMessage', () => {
             name: 'n',
             spec: { repository: 'u', kind: 'tag', value: 'v1' },
         });
+        assert.deepEqual(parseWebviewMessage({ type: 'addSkill', name: 'n', spec: { kind: 'local', path: 'skills/n', repository: 'ignored' } }), {
+            type: 'addSkill',
+            name: 'n',
+            spec: { kind: 'local', path: 'skills/n' },
+        });
         assert.deepEqual(parseWebviewMessage({ type: 'updateSkill', name: 'n', reinstall: 'yes' }), { type: 'updateSkill', name: 'n', reinstall: false });
     });
 
@@ -301,6 +344,8 @@ describe('parseWebviewMessage', () => {
             { type: 'saveConfig', config: { repository: 'u', branch: 'main', linkSkillsTo: [3] } },
             { type: 'inspectRemote', url: 'u', requestId: '1', purpose: 'config' },
             { type: 'addSkill', name: 'n', spec: { repository: 'u', kind: 'sudo' } },
+            { type: 'addSkill', name: 'n', spec: { kind: 'local' } },
+            { type: 'addSkill', name: 'n', spec: { kind: 'local', path: 'x'.repeat(2000) } },
             { type: 'removeSkill' },
             { type: 'openChange', path: 'x'.repeat(5000) },
         ]) {

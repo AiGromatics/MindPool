@@ -23,5 +23,7 @@ export function describeSpec(spec: SkillSpec | undefined): string {
             return `version ${spec.value}`;
         case 'ref':
             return `ref ${spec.value}`;
+        case 'local':
+            return 'in this repository';
     }
 }

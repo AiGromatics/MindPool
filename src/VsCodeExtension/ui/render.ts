@@ -11,6 +11,9 @@ import { overallStatus, prettyUrl, relativeTime, tildify } from './status.ts';
 
 export type SkillFormKind = 'default' | 'branch' | 'tag' | 'version';
 
+/** Where a new skill lives: its own git repository, or a folder of the team repository. */
+export type SkillFormSource = 'git' | 'local';
+
 export interface ConfigDraft {
     repository: string;
     branch: string;
@@ -21,12 +24,29 @@ export interface ConfigDraft {
 }
 
 export interface SkillDraft {
+    source: SkillFormSource;
     name: string;
     repository: string;
     kind: SkillFormKind;
     value: string;
+    /** Folder of a local skill, relative to the team repository. */
+    path: string;
     /** The user typed a name: stop deriving it from the URL. */
     nameTouched?: boolean;
+    /** The user typed a folder: stop deriving it from the name. */
+    pathTouched?: boolean;
+}
+
+/** Default folder of a new local skill. */
+export function localSkillPath(name: string): string {
+    return name.trim() ? `skills/${name.trim()}` : '';
+}
+
+export function skillDraftValid(d: SkillDraft): boolean {
+    if (!d.name.trim()) {
+        return false;
+    }
+    return d.source === 'local' ? Boolean(d.path.trim()) : Boolean(d.repository.trim() && (d.kind === 'default' || d.value.trim()));
 }
 
 export interface RemoteLookup {
@@ -56,7 +76,7 @@ export function initialUiState(): UiState {
         excluded: [],
         editingConfig: false,
         addingSkill: false,
-        skillDraft: { name: '', repository: '', kind: 'default', value: '' },
+        skillDraft: { source: 'git', name: '', repository: '', kind: 'default', value: '', path: '' },
         collapsed: [],
         filter: '',
         showAllLog: false,
@@ -429,7 +449,13 @@ function healthBadge(skill: SkillStatus): string {
     return `<span class="health tone-${h.tone}">${icon(h.iconName)}${esc(h.label)}</span>`;
 }
 
-function renderSkill(skill: SkillStatus, readOnly: boolean): string {
+/** True when a change (path relative to the repository, `/` separators) is inside `folder`. */
+function isUnder(file: string | undefined, folder: string): boolean {
+    return file !== undefined && (file === folder || file.startsWith(`${folder}/`));
+}
+
+function renderSkill(skill: SkillStatus, readOnly: boolean, changes: readonly FileChange[]): string {
+    const local = skill.spec?.kind === 'local' ? skill.spec : undefined;
     const actions: string[] = [];
     if (skill.health === 'outdated' || skill.health === 'missing') {
         actions.push(button({ iconName: 'rocket', title: `Install ${skill.name} now`, action: 'updateSkill', data: { name: skill.name }, variant: 'primary' }));
@@ -438,10 +464,10 @@ function renderSkill(skill: SkillStatus, readOnly: boolean): string {
         actions.push(button({ iconName: 'sync', title: `Reinstall ${skill.name} (drops local changes)`, action: 'reinstallSkill', data: { name: skill.name }, variant: 'danger' }));
     }
     if (skill.health === 'error' && skill.spec) {
-        actions.push(button({ iconName: 'sync', title: `Retry ${skill.name}`, action: 'updateSkill', data: { name: skill.name } }));
+        actions.push(button({ iconName: 'sync', title: local ? `Check ${skill.name} again` : `Retry ${skill.name}`, action: 'updateSkill', data: { name: skill.name } }));
     }
-    if (skill.installedCommit) {
-        actions.push(button({ iconName: 'folder', title: `Reveal mindSkills/${skill.name}`, action: 'revealSkill', data: { name: skill.name }, variant: 'ghost' }));
+    if (local ? skill.health === 'ok' : skill.installedCommit) {
+        actions.push(button({ iconName: 'folder', title: `Reveal ${local ? local.path : `mindSkills/${skill.name}`}`, action: 'revealSkill', data: { name: skill.name }, variant: 'ghost' }));
     }
     if (!readOnly) {
         actions.push(button({ iconName: 'trash', title: `Remove ${skill.name} from skill.json`, action: 'removeSkill', data: { name: skill.name }, variant: 'ghost' }));
@@ -456,12 +482,16 @@ function renderSkill(skill: SkillStatus, readOnly: boolean): string {
     if (skill.newerVersion) {
         meta.push(chip(`${skill.newerVersion} available`, 'rocket', `A newer release exists outside "${describeSpec(skill.spec)}"`, 'info'));
     }
+    if (local && changes.some((c) => isUnder(c.path, local.path) || isUnder(c.origPath, local.path))) {
+        meta.push(chip('uncommitted changes', 'commit', 'Commit them in the Changes card to share them with the team', 'info'));
+    }
+    const source = skill.spec ? (skill.spec.kind === 'local' ? skill.spec.path : skill.spec.repository) : undefined;
     return (
         `<li class="skill health-${skill.health}${skill.changed ? ' just-changed' : ''}" data-skill="${esc(skill.name)}">` +
         `<div class="avatar hue-${hashName(skill.name) % 8}" aria-hidden="true">${esc(initials(skill.name))}</div>` +
         `<div class="skill-main">` +
         `<div class="skill-title"><span class="skill-name">${esc(skill.name)}</span>${healthBadge(skill)}</div>` +
-        (skill.spec ? `<div class="skill-sub" title="${esc(skill.spec.repository)}">${esc(prettyUrl(skill.spec.repository))} · ${esc(describeSpec(skill.spec))}</div>` : '') +
+        (source !== undefined ? `<div class="skill-sub" title="${esc(source)}">${esc(local ? source : prettyUrl(source))} · ${esc(describeSpec(skill.spec))}</div>` : '') +
         (meta.length ? `<div class="chips">${meta.join('')}</div>` : '') +
         (skill.error ? `<div class="skill-error">${esc(skill.error)}</div>` : '') +
         `</div><div class="skill-actions">${actions.join('')}</div></li>`
@@ -475,8 +505,33 @@ const KIND_LABELS: Record<SkillFormKind, { label: string; field: string; placeho
     version: { label: 'Version', field: 'Semver range', placeholder: '^1.0.0' },
 };
 
+const SOURCE_LABELS: Record<SkillFormSource, string> = { git: 'Git repository', local: 'This repository' };
+
 function renderSkillForm(ui: UiState): string {
     const draft = ui.skillDraft;
+    const sources = (Object.keys(SOURCE_LABELS) as SkillFormSource[])
+        .map(
+            (source) =>
+                `<button type="button" role="radio" aria-checked="${draft.source === source}" class="seg${draft.source === source ? ' active' : ''}" data-action="skillSource" data-source="${source}">${esc(SOURCE_LABELS[source])}</button>`,
+        )
+        .join('');
+    const head = `<div class="form-title">${icon('wand')} Add a skill</div><div class="segmented" role="radiogroup" aria-label="Where the skill lives">${sources}</div>`;
+    const toolbar =
+        `<div class="toolbar">` +
+        button({ label: 'Add skill', iconName: 'plus', action: 'addSkill', variant: 'primary', disabled: !skillDraftValid(draft), id: 'skill-add' }) +
+        button({ label: 'Cancel', action: 'toggleAddSkill', variant: 'ghost' }) +
+        `</div>`;
+    if (draft.source === 'local') {
+        return (
+            `<form class="form add-skill" data-form="skill" autocomplete="off">` +
+            head +
+            `<label class="field"><span>Name</span><input id="skill-name" data-field="skill.name" type="text" spellcheck="false" placeholder="release-notes" value="${esc(draft.name)}"></label>` +
+            `<label class="field"><span>Folder</span><input id="skill-path" data-field="skill.path" type="text" spellcheck="false" placeholder="skills/release-notes" value="${esc(draft.path)}"></label>` +
+            `<p class="muted small">${icon('folder')} A folder of the team repository, versioned with it: commit &amp; push to share it. A folder that doesn't exist yet is created with a starter <code>SKILL.md</code>.</p>` +
+            toolbar +
+            `</form>`
+        );
+    }
     const info = ui.remote.skill?.info;
     const kinds = (Object.keys(KIND_LABELS) as SkillFormKind[])
         .map(
@@ -494,19 +549,16 @@ function renderSkillForm(ui: UiState): string {
               )}" value="${esc(draft.value)}"></label>` +
               (draft.kind === 'version' ? `<p class="muted small">Like package.json: <code>^1.2.0</code>, <code>~1.2</code>, <code>&gt;=2 &lt;3</code>, <code>1.x</code>. It auto-upgrades inside the range.</p>` : '') +
               datalist('skill-options', options);
-    const valid = draft.name.trim() && draft.repository.trim() && (draft.kind === 'default' || draft.value.trim());
     return (
         `<form class="form add-skill" data-form="skill" autocomplete="off">` +
-        `<div class="form-title">${icon('wand')} Add a skill</div>` +
+        head +
         `<label class="field"><span>Git repository</span><input id="skill-repository" data-field="skill.repository" type="text" spellcheck="false" placeholder="https://github.com/acme/skill-code-review.git" value="${esc(draft.repository)}"></label>` +
         `<div class="row">${button({ label: 'Check', iconName: 'search', action: 'inspect', data: { purpose: 'skill' }, variant: 'ghost', disabled: !draft.repository.trim() })}${remoteHint(ui.remote.skill)}</div>` +
         `<label class="field"><span>Name</span><input id="skill-name" data-field="skill.name" type="text" spellcheck="false" placeholder="code-review" value="${esc(draft.name)}"></label>` +
         `<div class="segmented" role="radiogroup" aria-label="Version selection">${kinds}</div>` +
         valueField +
-        `<div class="toolbar">` +
-        button({ label: 'Add skill', iconName: 'plus', action: 'addSkill', variant: 'primary', disabled: !valid, id: 'skill-add' }) +
-        button({ label: 'Cancel', action: 'toggleAddSkill', variant: 'ghost' }) +
-        `</div></form>`
+        toolbar +
+        `</form>`
     );
 }
 
@@ -562,9 +614,10 @@ function renderSkills(state: PoolState, ui: UiState): string {
         );
     }
     const filter = ui.filter.trim().toLowerCase();
-    const visible = filter ? state.skills.filter((s) => s.name.toLowerCase().includes(filter) || (s.spec?.repository ?? '').toLowerCase().includes(filter)) : state.skills;
+    const sourceOf = (s: SkillStatus): string => (s.spec ? (s.spec.kind === 'local' ? s.spec.path : s.spec.repository) : '');
+    const visible = filter ? state.skills.filter((s) => s.name.toLowerCase().includes(filter) || sourceOf(s).toLowerCase().includes(filter)) : state.skills;
     if (visible.length > 0) {
-        parts.push(`<ul class="skills">${visible.map((s) => renderSkill(s, readOnly)).join('')}</ul>`);
+        parts.push(`<ul class="skills">${visible.map((s) => renderSkill(s, readOnly, repo.changes)).join('')}</ul>`);
     } else if (filter) {
         parts.push(`<p class="empty">No skill matches “${esc(ui.filter)}”.</p>`);
     }

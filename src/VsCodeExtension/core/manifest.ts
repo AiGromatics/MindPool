@@ -1,8 +1,8 @@
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { isValidRange, looksLikeRange } from './semver.ts';
-import type { ManifestEntry, SkillRefKind, SkillSpec } from './types.ts';
-import { isSafeName, validateGitUrl, validateRefName } from './validation.ts';
+import type { GitSkillSpec, LocalSkillSpec, ManifestEntry, SkillRefKind, SkillSpec } from './types.ts';
+import { isSafeName, normalizeLocalPath, validateGitUrl, validateRefName } from './validation.ts';
 
 /**
  * `skill.json` lives at the root of the team repository and declares the skills to download,
@@ -12,13 +12,17 @@ import { isSafeName, validateGitUrl, validateRefName } from './validation.ts';
  * {
  *   "name": "acme-team-skills",
  *   "skills": {
- *     "code-review": "https://github.com/acme/skill-code-review.git",
- *     "pdf-tools":   "https://github.com/acme/pdf-tools.git#^2.1.0",
- *     "writer":      { "repository": "git@github.com:acme/writer.git", "branch": "develop" },
- *     "planner":     { "repository": "https://github.com/acme/planner.git", "tag": "v1.4.0" }
+ *     "code-review":   "https://github.com/acme/skill-code-review.git",
+ *     "pdf-tools":     "https://github.com/acme/pdf-tools.git#^2.1.0",
+ *     "writer":        { "repository": "git@github.com:acme/writer.git", "branch": "develop" },
+ *     "planner":       { "repository": "https://github.com/acme/planner.git", "tag": "v1.4.0" },
+ *     "release-notes": { "path": "skills/release-notes" }
  *   }
  * }
  * ```
+ *
+ * A `path` entry is a local skill: a folder committed in the team repository itself, so it
+ * needs no repository of its own.
  */
 export const MANIFEST_FILE = 'skill.json';
 
@@ -51,9 +55,34 @@ function validateSelector(kind: SkillRefKind, value: string | undefined): string
     }
 }
 
-/** Parses one `skills` entry: either `"url[#ref]"` or `{ repository, branch | tag | version }`. */
+/** `{ "path": "skills/x" }`: a folder of the team repository, outside mindSkills. */
+function parseLocalSpec(obj: Record<string, unknown>): { spec?: LocalSkillSpec; error?: string } {
+    const conflicts = ['repository', 'branch', 'tag', 'version'].filter((key) => obj[key] !== undefined);
+    if (conflicts.length > 0) {
+        return { error: `use either "path" (a folder of this repository) or "repository", not both (found ${['path', ...conflicts].join(', ')}).` };
+    }
+    if (typeof obj['path'] !== 'string') {
+        return { error: '"path" must be a string.' };
+    }
+    const { path: folder, error } = normalizeLocalPath(obj['path']);
+    if (!folder) {
+        return { error };
+    }
+    if (folder.split('/')[0]?.toLowerCase() === SKILLS_DIR.toLowerCase()) {
+        return { error: `${SKILLS_DIR}/ holds the downloaded skills and is never committed. Put local skills in another folder, such as skills/.` };
+    }
+    return { spec: { kind: 'local', path: folder } };
+}
+
+/**
+ * Parses one `skills` entry: `"url[#ref]"`, `{ repository, branch | tag | version }`, or
+ * `{ path }` for a skill that lives in the team repository itself.
+ */
 export function parseSkillSpec(value: unknown): { spec?: SkillSpec; error?: string } {
-    let spec: SkillSpec;
+    if (value && typeof value === 'object' && !Array.isArray(value) && (value as Record<string, unknown>)['path'] !== undefined) {
+        return parseLocalSpec(value as Record<string, unknown>);
+    }
+    let spec: GitSkillSpec;
     if (typeof value === 'string') {
         const hash = value.lastIndexOf('#');
         const repository = (hash >= 0 ? value.slice(0, hash) : value).trim();
@@ -82,7 +111,7 @@ export function parseSkillSpec(value: unknown): { spec?: SkillSpec; error?: stri
             delete spec.value;
         }
     } else {
-        return { error: 'expected a git URL string or an object with a "repository" field.' };
+        return { error: 'expected a git URL string, or an object with a "repository" or a "path" field.' };
     }
     const error = validateGitUrl(spec.repository) ?? validateSelector(spec.kind, spec.value);
     return error ? { error } : { spec };
@@ -147,6 +176,9 @@ export async function readManifest(repoDir: string): Promise<ReadManifestResult>
  * an ambiguous `ref` (tag-or-branch) keeps the `url#ref` shorthand so its meaning is preserved.
  */
 export function specToJson(spec: SkillSpec): string | Record<string, string> {
+    if (spec.kind === 'local') {
+        return { path: spec.path };
+    }
     if (spec.kind === 'ref') {
         return `${spec.repository}#${spec.value ?? ''}`;
     }
@@ -206,8 +238,11 @@ export async function createManifest(repoDir: string, name: string): Promise<str
     return file;
 }
 
-/** Adds or replaces a skill, keeping every other key (and the key order) intact. */
-export async function upsertSkill(repoDir: string, name: string, spec: SkillSpec): Promise<void> {
+/**
+ * Adds or replaces a skill, keeping every other key (and the key order) intact. Returns the
+ * spec as written, after validation (a local path comes back normalised).
+ */
+export async function upsertSkill(repoDir: string, name: string, spec: SkillSpec): Promise<SkillSpec> {
     if (!isSafeName(name)) {
         throw new Error(`"${name}" is not a valid skill name (use letters, digits, ".", "_", "-").`);
     }
@@ -219,6 +254,7 @@ export async function upsertSkill(repoDir: string, name: string, spec: SkillSpec
     const data = await readRawManifest(file);
     skillsObject(data)[name] = specToJson(checked.spec);
     await writeRawManifest(file, data);
+    return checked.spec;
 }
 
 export async function removeSkill(repoDir: string, name: string): Promise<boolean> {

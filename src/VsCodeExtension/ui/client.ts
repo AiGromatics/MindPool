@@ -4,7 +4,18 @@
  * and inlined into the extension bundle.
  */
 import type { HostCommand, HostToWebview, PoolState, RemotePurpose, WebviewToHost } from '../core/types.ts';
-import { configDraftFromState, initialUiState, renderApp, splitLinkFolders, type ConfigDraft, type SkillFormKind, type UiState } from './render.ts';
+import {
+    configDraftFromState,
+    initialUiState,
+    localSkillPath,
+    renderApp,
+    skillDraftValid,
+    splitLinkFolders,
+    type ConfigDraft,
+    type SkillFormKind,
+    type SkillFormSource,
+    type UiState,
+} from './render.ts';
 
 interface VsCodeApi {
     postMessage(message: WebviewToHost): void;
@@ -135,8 +146,14 @@ function deriveName(url: string): string {
 }
 
 function skillFormValid(): boolean {
-    const d = ui.skillDraft;
-    return Boolean(d.name.trim() && d.repository.trim() && (d.kind === 'default' || d.value.trim()));
+    return skillDraftValid(ui.skillDraft);
+}
+
+function setInputValue(id: string, value: string): void {
+    const input = document.getElementById(id) as HTMLInputElement | null;
+    if (input) {
+        input.value = value;
+    }
 }
 
 function canCommit(): boolean {
@@ -179,17 +196,21 @@ function setField(field: string, value: string): void {
         if (key === 'name') {
             draft.name = value;
             draft.nameTouched = value.trim().length > 0;
+            if (draft.source === 'local' && !draft.pathTouched) {
+                draft.path = localSkillPath(value);
+                setInputValue('skill-path', draft.path);
+            }
         } else if (key === 'repository') {
             draft.repository = value;
             if (!draft.nameTouched) {
                 draft.name = deriveName(value);
-                const nameInput = document.getElementById('skill-name') as HTMLInputElement | null;
-                if (nameInput) {
-                    nameInput.value = draft.name;
-                }
+                setInputValue('skill-name', draft.name);
             }
         } else if (key === 'value') {
             draft.value = value;
+        } else if (key === 'path') {
+            draft.path = value;
+            draft.pathTouched = value.trim().length > 0;
         }
     }
     persist();
@@ -228,7 +249,10 @@ function addSkill(): void {
     post({
         type: 'addSkill',
         name: d.name.trim(),
-        spec: { repository: d.repository.trim(), kind: d.kind, value: d.kind === 'default' ? undefined : d.value.trim() },
+        spec:
+            d.source === 'local'
+                ? { kind: 'local', path: d.path.trim() }
+                : { repository: d.repository.trim(), kind: d.kind, value: d.kind === 'default' ? undefined : d.value.trim() },
     });
 }
 
@@ -287,9 +311,21 @@ function handleAction(el: HTMLElement): void {
             ui.collapsed = ui.collapsed.filter((s) => s !== 'skills');
             render();
             if (ui.addingSkill) {
-                focus('skill-repository');
+                focus(ui.skillDraft.source === 'local' ? 'skill-name' : 'skill-repository');
             }
             break;
+        case 'skillSource': {
+            const source: SkillFormSource = d['source'] === 'local' ? 'local' : 'git';
+            const draft = { ...ui.skillDraft, source };
+            if (source === 'local' && !draft.pathTouched) {
+                draft.path = localSkillPath(draft.name);
+            }
+            ui.skillDraft = draft;
+            persist();
+            render();
+            focus(source === 'local' ? 'skill-name' : 'skill-repository');
+            break;
+        }
         case 'skillKind':
             ui.skillDraft = { ...ui.skillDraft, kind: (d['kind'] as SkillFormKind) ?? 'default', value: '' };
             render();

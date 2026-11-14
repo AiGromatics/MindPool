@@ -7,7 +7,7 @@ import { MindPoolEngine } from './core/engine.ts';
 import { createGit, type GitExec } from './core/git.ts';
 import { inspectRemote } from './core/skillManager.ts';
 import type { HostCommand, HostToWebview, LogEntry, PoolSettings, PoolState, SkillRefKind, SkillSpec, TrackedOperation, WebviewToHost } from './core/types.ts';
-import { expandFolderPath, isInside, isSafeName, repoNameFromUrl, settingTarget, validateGitUrl } from './core/validation.ts';
+import { expandFolderPath, isInside, isSafeName, normalizeLocalPath, repoNameFromUrl, settingTarget, validateGitUrl } from './core/validation.ts';
 
 /** Shows only MindPool's settings in the Settings editor. */
 const SETTINGS_QUERY = '@ext:aigromatics.mindpool';
@@ -445,10 +445,25 @@ export class MindPoolController implements vscode.Disposable {
         }
     }
 
-    /** Palette flow: URL → name → how to pick the version → value. */
+    /** Palette flow: where the skill lives, then URL → name → version, or name → folder. */
     async addSkillInteractive(): Promise<void> {
         const engine = this.requireEngine();
         if (!engine) {
+            return;
+        }
+        type SourceItem = vscode.QuickPickItem & { local: boolean };
+        const source = await vscode.window.showQuickPick<SourceItem>(
+            [
+                { label: '$(repo) Git repository', description: 'a skill with its own repository, downloaded into mindSkills', local: false },
+                { label: '$(folder) This repository', description: 'a folder of the team repository, versioned with it', local: true },
+            ],
+            { title: 'Add skill: where does it live?', ignoreFocusOut: true },
+        );
+        if (!source) {
+            return;
+        }
+        if (source.local) {
+            await this.addLocalSkillInteractive(engine);
             return;
         }
         const repository = await vscode.window.showInputBox({
@@ -511,6 +526,47 @@ export class MindPoolController implements vscode.Disposable {
         }
         const spec: SkillSpec = { repository: repository.trim(), kind: kind.refKind, value };
         await this.guard(() => engine.addSkill(name.trim(), spec));
+    }
+
+    private async addLocalSkillInteractive(engine: MindPoolEngine): Promise<void> {
+        const name = await vscode.window.showInputBox({
+            title: 'Add skill (1/2): name',
+            placeHolder: 'release-notes',
+            ignoreFocusOut: true,
+            validateInput: (value) => (isSafeName(value.trim()) ? undefined : 'Use letters, digits, ".", "_" and "-"'),
+        });
+        if (!name) {
+            return;
+        }
+        const folder = await vscode.window.showInputBox({
+            title: 'Add skill (2/2): folder in the team repository',
+            prompt: "A folder that doesn't exist yet is created with a starter SKILL.md.",
+            value: `skills/${name.trim()}`,
+            ignoreFocusOut: true,
+            validateInput: (value) => normalizeLocalPath(value).error,
+        });
+        if (!folder) {
+            return;
+        }
+        if (await this.guard(() => engine.addSkill(name.trim(), { kind: 'local', path: folder }))) {
+            await this.openLocalSkill(name.trim());
+        }
+    }
+
+    /** Opens the SKILL.md of a local skill, so a new skill can be written right away. */
+    private async openLocalSkill(name: string): Promise<void> {
+        const skill = this.state.skills.find((s) => s.name === name);
+        const repoPath = this.state.repo?.path;
+        if (skill?.spec?.kind !== 'local' || !repoPath || !isInside(repoPath, skill.path)) {
+            return;
+        }
+        const file = path.join(skill.path, 'SKILL.md');
+        try {
+            await fs.access(file);
+        } catch {
+            return;
+        }
+        await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: false });
     }
 
     private async confirm(message: string, detail: string, action: string): Promise<boolean> {
@@ -581,9 +637,10 @@ export class MindPoolController implements vscode.Disposable {
 
     /** Messages from the dashboard webview. */
     async handleMessage(message: WebviewToHost, reply: (message: HostToWebview) => void): Promise<void> {
-        const track = async (op: TrackedOperation, task: () => Promise<unknown>): Promise<void> => {
-            const result = await this.guard(task);
-            reply({ type: 'result', op, ok: result !== undefined });
+        const track = async (op: TrackedOperation, task: () => Promise<unknown>): Promise<boolean> => {
+            const ok = (await this.guard(task)) !== undefined;
+            reply({ type: 'result', op, ok });
+            return ok;
         };
         switch (message.type) {
             case 'run':
@@ -606,8 +663,10 @@ export class MindPoolController implements vscode.Disposable {
                 return;
             }
             case 'revealSkill': {
+                // mindSkills for git skills, a folder of the team repository for local ones.
                 const skill = this.state.skills.find((s) => s.name === message.name);
-                if (skill && this.state.skillsDir && isInside(this.state.skillsDir, skill.path)) {
+                const repoPath = this.state.repo?.path;
+                if (skill && repoPath && isInside(repoPath, skill.path)) {
                     await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(skill.path));
                 }
                 return;
@@ -627,13 +686,21 @@ export class MindPoolController implements vscode.Disposable {
                 await track('commit', () => engine.commit(message.message, message.files, message.push));
                 return;
             case 'addSkill':
-                await track('addSkill', () => engine.addSkill(message.name, message.spec));
+                if ((await track('addSkill', () => engine.addSkill(message.name, message.spec))) && message.spec.kind === 'local') {
+                    await this.openLocalSkill(message.name.trim());
+                }
                 return;
-            case 'removeSkill':
-                if (await this.confirm(`Remove "${message.name}"?`, 'It is removed from skill.json and deleted from mindSkills. Commit & push to share the change.', 'Remove')) {
+            case 'removeSkill': {
+                const spec = this.state.skills.find((s) => s.name === message.name)?.spec;
+                const detail =
+                    spec?.kind === 'local'
+                        ? `It is removed from skill.json. Its folder ${spec.path} stays in the repository: delete it there if you no longer need it. Commit & push to share the change.`
+                        : 'It is removed from skill.json and deleted from mindSkills. Commit & push to share the change.';
+                if (await this.confirm(`Remove "${message.name}"?`, detail, 'Remove')) {
                     await this.guard(() => engine.removeSkill(message.name));
                 }
                 return;
+            }
             case 'updateSkill':
                 if (message.reinstall && !(await this.confirm(`Reinstall "${message.name}"?`, 'Local changes inside mindSkills will be discarded.', 'Reinstall'))) {
                     return;

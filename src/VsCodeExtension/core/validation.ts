@@ -31,6 +31,35 @@ export function validateGitUrl(url: string): string | undefined {
     return undefined;
 }
 
+/**
+ * Checks the folder of a local skill (`{ "path": ... }` in skill.json). It must be relative to
+ * the team repository and stay inside it. Returns the path normalised with `/` separators and
+ * without `.` segments or a trailing slash, e.g. `./skills\x/` → `skills/x`.
+ */
+export function normalizeLocalPath(raw: string): { path?: string; error?: string } {
+    const value = raw.trim().replace(/\\/g, '/');
+    if (!value) {
+        return { error: 'Path is required.' };
+    }
+    if (/[\u0000-\u001f\u007f]/.test(value)) {
+        return { error: 'Path must not contain control characters.' };
+    }
+    if (value.startsWith('/') || value.startsWith('~') || /^[A-Za-z]:/.test(value)) {
+        return { error: `"${raw.trim()}" must be relative to the team repository, e.g. skills/my-skill.` };
+    }
+    const parts = value.split('/').filter((part) => part !== '' && part !== '.');
+    if (parts.length === 0) {
+        return { error: 'Path must name a folder inside the team repository, not the repository itself.' };
+    }
+    if (parts.includes('..')) {
+        return { error: `"${raw.trim()}" must stay inside the team repository ("..").` };
+    }
+    if (parts.some((part) => part.toLowerCase() === '.git')) {
+        return { error: `"${raw.trim()}" must not point into .git.` };
+    }
+    return { path: parts.join('/') };
+}
+
 /** Approximation of `git check-ref-format` for branch and tag names. */
 export function validateRefName(ref: string, label = 'Ref'): string | undefined {
     if (!ref) {

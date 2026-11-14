@@ -168,13 +168,14 @@ Commit and push are blocked in release mode, and while a merge or rebase is in p
         "code-review": "https://github.com/acme/skill-code-review.git",
         "pdf-tools":   "https://github.com/acme/pdf-tools.git#^2.1.0",
         "writer":      { "repository": "git@github.com:acme/writer.git", "branch": "develop" },
-        "planner":     { "repository": "https://github.com/acme/planner.git", "tag": "v1.4.0" }
+        "planner":     { "repository": "https://github.com/acme/planner.git", "tag": "v1.4.0" },
+        "release-notes": { "path": "skills/release-notes" }
     }
 }
 ```
 
 Skill names may contain letters, digits, `.`, `_` and `-`. The name becomes the folder name in
-`mindSkills/`.
+`mindSkills/`, or the link name of a local skill.
 
 ### Sources
 
@@ -185,6 +186,7 @@ Skill names may contain letters, digits, `.`, `_` and `-`. The name becomes the 
 | `{ "repository", "tag" }` | exactly that tag | stays pinned, and **reports** newer releases |
 | `{ "repository", "version" }` | the highest tag that matches the semver range | **upgrades within the range**, and reports versions outside it |
 | `"url#something"` | shorthand: a semver range becomes `version`; anything else is looked up as a tag, then as a branch | as above |
+| `{ "path" }` | nothing: a folder of the team repository is the skill ([local skills](#local-skills)) | follows the team repository |
 
 Version ranges follow npm: `^1.2.0`, `~1.2`, `>=2 <3`, `1.x`, `1.0.0 - 2.0.0` and `^1 || ^2`. A
 leading `v` in tag names is fine (`v7.0.2` matches `7.0.2`). As in npm, a pre-release such as
@@ -203,6 +205,29 @@ example `^1.1.0-beta.1`.
 
 Each skill folder keeps its own small `.git`. That's how MindPool knows which commit is installed
 and whether someone edited the files.
+
+### Local skills
+
+A `{ "path": "skills/<name>" }` entry is a skill committed in the team repository itself. It
+skips all three steps above. MindPool only checks the folder on every skills pass, including
+offline refreshes:
+
+- The path must be relative, stay inside the repository (no `..`), and stay out of `.git` and
+  `mindSkills/`. The parser refuses anything else and normalises the rest (`./skills\x/` →
+  `skills/x`).
+- The folder must exist and hold a `SKILL.md`, at its root or one per sub-folder, found the same
+  way as for [skill links](#61-skill-links). Otherwise the skill shows **error**. A new problem
+  is logged once, not on every refresh.
+- Symlinks are resolved first. A committed symlink that leads outside the repository, or to the
+  repository root, is refused. That way a `skill.json` from a teammate can never get, say,
+  `~/.ssh` linked into an AI tool's skills folder.
+
+A local skill is versioned, pulled and pushed with the team repository, so edits are ordinary
+**Changes**, never *local changes*. Adding one from the dashboard or the **Add Skill…** command
+creates the folder with a starter `SKILL.md` when it doesn't exist yet (never overwriting
+anything) and opens it. Removing one only removes its `skill.json` entry. The folder stays in the
+repository. Pruning never applies to local skills. A `mindSkills/<name>` folder left by an earlier
+git version of the same skill is pruned like any other leftover.
 
 ### Safety rules
 
@@ -244,8 +269,9 @@ At the end of every skills pass (sync, install, remove, offline refresh), and on
 
    `SKILL.md` is matched case-insensitively. When two entries provide the same name, the first
    one in `skill.json` wins and the clash is reported.
-2. **Review existing links.** A symlink that points into `mindSkills/` belongs to MindPool. It is
-   kept if it's still right, and removed if its skill is gone or moved, including when it dangles.
+2. **Review existing links.** A symlink that points into the team repository (`mindSkills/` or
+   the folder of a local skill) belongs to MindPool. It is kept if it's still right, and removed
+   if its skill is gone or moved, including when it dangles.
 3. **Create the missing links:** a symlink, or a junction on Windows (no admin rights needed),
    with an absolute target.
 4. **Clean up old folders.** The folders of the last run are saved in `mindSkills/.links.json`.
@@ -269,8 +295,9 @@ Safety rules:
     **Pull**, **Push** and **Open** buttons.
   - **Changes:** a file list with checkboxes, the commit message, **Commit** and
     **Commit & Push**.
-  - **Skills:** each skill's status, version and actions, plus the **＋** form to add a skill. The
-    form checks the repository and suggests its branches and tags.
+  - **Skills:** each skill's status, version and actions, plus the **＋** form to add a skill. For
+    a git repository, the form checks it and suggests its branches and tags. For **This
+    repository**, it asks for a name and a folder (`skills/<name>` by default).
   - **Activity:** what happened and when.
 - **Status bar item:** overall health at a glance (*All synced*, *Updates available*, *Offline*,
   *Needs attention*). Click it to open the dashboard.
@@ -312,7 +339,8 @@ Safety rules:
   - URLs and refs can't start with `-`.
   - The `ext::` and `fd::` Git transports are refused.
   - Skill and folder names are restricted to safe characters.
-  - Every path is checked to stay inside the pool folder. The only exception is
+  - Every path is checked to stay inside the pool folder. A local skill's `path` must stay inside
+    the team repository, also once symlinks are resolved. The only exception is
     `mindpool.linkSkillsTo`, which is read from the VS Code settings only, never from
     `skill.json`, so teammates can't choose where links go. Link names come from validated skill names and skill folder names,
     so a link can't escape its folder. Links only ever replace or remove MindPool's own links.

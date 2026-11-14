@@ -3,11 +3,13 @@ import * as path from 'node:path';
 import { cleanSettings, isBlank, validateConfig, type SettingsStore } from './config.ts';
 import { shortSha, type GitExec, type RemoteRefs } from './git.ts';
 import { resolveLinkTargets, syncSkillLinks, type LinkResult } from './links.ts';
+import { checkLocalSkill, localSkillDir, scaffoldLocalSkill } from './localSkills.ts';
 import { createManifest, MANIFEST_FILE, readManifest, removeSkill, SKILLS_DIR, upsertSkill } from './manifest.ts';
 import { PoolRepository } from './poolRepository.ts';
 import { inspectRemote, resolveSpec, SkillDirtyError, SkillManager } from './skillManager.ts';
 import type {
     LinkState,
+    LocalSkillSpec,
     LogEntry,
     LogLevel,
     ManifestEntry,
@@ -60,8 +62,23 @@ async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) 
     return results;
 }
 
+function specKey(spec: SkillSpec | undefined): string {
+    if (!spec) {
+        return '';
+    }
+    return spec.kind === 'local' ? `local:${spec.path}` : `${spec.kind}:${spec.value ?? ''}:${spec.repository}`;
+}
+
 function sameSpec(a: SkillSpec | undefined, b: SkillSpec | undefined): boolean {
-    return a?.repository === b?.repository && a?.kind === b?.kind && a?.value === b?.value;
+    return specKey(a) === specKey(b);
+}
+
+/** Git skills are linked once downloaded; local skills once their folder checks out. */
+function isLinkable(skill: SkillStatus): boolean {
+    if (!skill.spec) {
+        return false;
+    }
+    return skill.spec.kind === 'local' ? skill.health === 'ok' : skill.installedCommit !== undefined;
 }
 
 function errorMessage(error: unknown): string {
@@ -410,7 +427,9 @@ export class MindPoolEngine {
 
         // Skills that left skill.json are pruned, like `npm prune`. Only when the manifest is
         // valid (a broken skill.json must never wipe the folder) and never with local changes.
-        const declared = new Set(entries.map((e) => e.name));
+        // A local skill needs nothing in mindSkills: a folder left there by an earlier git
+        // version of it is pruned too.
+        const declared = new Set(entries.filter((e) => e.spec?.kind !== 'local').map((e) => e.name));
         const orphans: string[] = [];
         for (const name of await this.skills.listInstalled()) {
             if (declared.has(name)) {
@@ -436,10 +455,10 @@ export class MindPoolEngine {
         }
         const requested = resolveLinkTargets(this.config.linkSkillsTo, { poolFolder: this.poolFolder, repoDir: this.repo.dir });
         // With no folder to link into this run only removes links left by an earlier config.
-        const installed = requested.targets.length === 0 ? [] : skills.filter((s) => s.spec && s.installedCommit).map((s) => ({ name: s.name, dir: s.path }));
+        const installed = requested.targets.length === 0 ? [] : skills.filter(isLinkable).map((s) => ({ name: s.name, dir: s.path }));
         let result: LinkResult;
         try {
-            result = await syncSkillLinks({ skillsDir: this.skills.skillsDir, targets: requested.targets, skills: installed });
+            result = await syncSkillLinks({ skillsDir: this.skills.skillsDir, ownerDir: this.repo.dir, targets: requested.targets, skills: installed });
         } catch (error) {
             result = { targets: [], created: [], removed: [], problems: [`Cannot update skill links: ${errorMessage(error)}`] };
         }
@@ -463,18 +482,32 @@ export class MindPoolEngine {
         return { targets: result.targets, problems };
     }
 
+    /** A local skill is ready as soon as its folder is in the checkout: nothing to fetch. */
+    private async evaluateLocalSkill(name: string, spec: LocalSkillSpec, context: SkillContext): Promise<SkillStatus> {
+        const repoDir = (this.repo as PoolRepository).dir;
+        const error = await checkLocalSkill(repoDir, name, spec.path);
+        // Local refreshes run on every file change: only log a problem when it is new.
+        if (error && context.previous.get(name)?.error !== error) {
+            this.log('warn', `${name}: ${error}`);
+        }
+        return { name, spec, path: localSkillDir(repoDir, spec.path), health: error ? 'error' : 'ok', error };
+    }
+
     private async evaluateSkill(entry: ManifestEntry, context: SkillContext): Promise<SkillStatus> {
         const skills = this.skills as SkillManager;
+        const spec = entry.spec;
+        if (spec?.kind === 'local') {
+            return this.evaluateLocalSkill(entry.name, spec, context);
+        }
         const base: SkillStatus = {
             name: entry.name,
-            spec: entry.spec,
-            path: entry.spec ? skills.pathFor(entry.name) : path.join(skills.skillsDir, '_invalid_'),
+            spec,
+            path: spec ? skills.pathFor(entry.name) : path.join(skills.skillsDir, '_invalid_'),
             health: 'unknown',
         };
-        if (!entry.spec) {
+        if (!spec) {
             return { ...base, health: 'error', error: entry.error };
         }
-        const spec = entry.spec;
         const installedCommit = await skills.installedCommit(entry.name);
 
         if (!context.network) {
@@ -639,13 +672,30 @@ export class MindPoolEngine {
         });
     }
 
+    /**
+     * Adds a skill to skill.json. A local skill whose folder does not exist yet is created with a
+     * starter SKILL.md, ready to be written.
+     */
     addSkill(name: string, spec: SkillSpec): Promise<PoolState> {
         return this.enqueue(`Adding ${name}`, async () => {
             const { config, repo } = this.requireRepo(true);
-            await upsertSkill(repo.dir, name.trim(), { ...spec, repository: spec.repository.trim(), value: spec.value?.trim() || undefined });
-            this.log('success', `Added ${name} to skill.json. Commit & push to share it with the team.`);
+            const skillName = name.trim();
+            const clean: SkillSpec =
+                spec.kind === 'local' ? { kind: 'local', path: spec.path.trim() } : { ...spec, repository: spec.repository.trim(), value: spec.value?.trim() || undefined };
+            const written = await upsertSkill(repo.dir, skillName, clean);
+            if (written.kind === 'local') {
+                const created = await scaffoldLocalSkill(repo.dir, skillName, written.path);
+                this.log(
+                    'success',
+                    created
+                        ? `Added ${skillName} to skill.json and created ${written.path}/SKILL.md. Write the skill, then commit & push to share it.`
+                        : `Added ${skillName} (${written.path}) to skill.json. Commit & push to share it with the team.`,
+                );
+            } else {
+                this.log('success', `Added ${skillName} to skill.json. Commit & push to share it with the team.`);
+            }
             await this.refreshRepoStatus(config);
-            await this.syncSkills({ network: true, update: true, only: name.trim() });
+            await this.syncSkills({ network: written.kind !== 'local', update: true, only: skillName });
             return this.current;
         });
     }
@@ -653,11 +703,17 @@ export class MindPoolEngine {
     removeSkill(name: string): Promise<PoolState> {
         return this.enqueue(`Removing ${name}`, async () => {
             const { config, repo } = this.requireRepo(true);
+            const spec = this.current.skills.find((s) => s.name === name)?.spec;
             const removed = await removeSkill(repo.dir, name);
-            if (this.skills) {
+            // A local skill owns nothing in mindSkills; a leftover there stays listed for Clean up.
+            if (this.skills && spec?.kind !== 'local') {
                 await this.skills.remove(name);
             }
-            this.log('success', removed ? `Removed ${name} from skill.json` : `Deleted mindSkills/${name}`);
+            if (spec?.kind === 'local') {
+                this.log('success', `Removed ${name} from skill.json. Its folder ${spec.path} stays in the repository.`);
+            } else {
+                this.log('success', removed ? `Removed ${name} from skill.json` : `Deleted mindSkills/${name}`);
+            }
             await this.refreshRepoStatus(config);
             await this.syncSkills({ network: false, update: false });
             return this.current;

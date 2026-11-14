@@ -144,6 +144,28 @@ describe('syncSkillLinks', () => {
         assert.equal(readFileSync(path.join(l.target, 'shared', 'SKILL.md'), 'utf8'), '# a\n');
     });
 
+    test('with the team repository as owner, links to local skills are created, kept and removed like the others', async () => {
+        const l = layout({ 'writer/SKILL.md': '# w\n' });
+        const team = path.dirname(l.skillsDir);
+        sandbox.write(path.relative(sandbox.root, path.join(team, 'skills', 'notes', 'SKILL.md')), '# notes\n');
+        const notes = path.join(team, 'skills', 'notes');
+        const skills = [
+            { name: 'writer', dir: l.dir('writer') },
+            { name: 'notes', dir: notes },
+        ];
+        const first = await syncSkillLinks({ skillsDir: l.skillsDir, ownerDir: team, targets: [l.target], skills });
+        assert.deepEqual(first.problems, []);
+        assert.equal(readlinkSync(path.join(l.target, 'notes')), notes);
+        assert.equal(readFileSync(path.join(l.target, 'notes', 'SKILL.md'), 'utf8'), '# notes\n');
+
+        const again = await syncSkillLinks({ skillsDir: l.skillsDir, ownerDir: team, targets: [l.target], skills });
+        assert.deepEqual([again.created, again.removed, again.problems], [[], [], []], 'recognised as MindPool links');
+
+        const dropped = await syncSkillLinks({ skillsDir: l.skillsDir, ownerDir: team, targets: [l.target], skills: skills.slice(0, 1) });
+        assert.deepEqual(dropped.removed, [path.join(l.target, 'notes')]);
+        assert.ok(existsSync(path.join(notes, 'SKILL.md')), 'only the link goes, never the skill folder');
+    });
+
     test('cleans up a folder that is no longer configured, and forgets it', async () => {
         const l = layout({ 'nskill/SKILL.md': '# n\n' });
         const second = path.join(path.dirname(l.target), 'other');

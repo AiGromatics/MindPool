@@ -100,8 +100,21 @@ The status bar shows how things stand, for example **All synced**, **Updates ava
 5. `skill.json` now appears in the **Changes** card. Write a message and click **Commit & Push**.
    Teammates get the skill on their next sync.
 
-**To remove a skill:** click the trash icon on the skill, then commit and push. It's deleted from
-everyone's `mindSkills/` on their next sync.
+**To add a skill that has no repository of its own** (a skill your team writes for itself):
+
+1. In the **Skills** card, click **＋**, then choose **This repository**.
+2. Type a **name**. The **folder** fills in as `skills/<name>`. Change it if you keep skills
+   somewhere else in the team repository.
+3. Click **Add skill**. If the folder doesn't exist yet, MindPool creates it with a starter
+   `SKILL.md` and opens it, ready for you to write.
+4. Commit and push `skill.json` and the new folder. Teammates get the skill on their next sync.
+
+You edit a local skill like any other file of the team repository. Your edits appear in the
+**Changes** card, and the skill shows **uncommitted changes** until you commit and push them.
+
+**To remove a skill:** click the trash icon on the skill, then commit and push. A downloaded skill
+is deleted from everyone's `mindSkills/` on their next sync. A local skill's folder stays in the
+team repository: delete it yourself if you no longer need it.
 
 ## 6. Commit, pull and push
 
@@ -117,7 +130,7 @@ everyone's `mindSkills/` on their next sync.
 |---|---|
 | A skill shows **local changes** | Someone edited files in `mindSkills/<skill>`, so MindPool stops updating that skill. Click **Reinstall** to drop the edits. To change a skill, change its own repository. |
 | A skill shows **update ready** or **not installed** | Click the rocket icon on the skill to install it now. This happens when `mindpool.autoUpdateSkills` is off. |
-| A skill shows **error** | The skill repository can't be reached, or no release matches the version. Check the message and your access, then click **Retry**. |
+| A skill shows **error** | The skill repository can't be reached, or no release matches the version. Check the message and your access, then click **Retry**. For a local skill, the folder is missing, has no `SKILL.md`, or leads outside the team repository. Fix it, and MindPool picks it up on its own. |
 | **Offline** or **Repository not reachable** | Check your network or Git login. The skills you already have keep working, and MindPool tries again on the next sync. |
 | *"Pull first, then push again"* | A teammate pushed first. Click **Pull**, then **Push**. |
 | *"Local and remote both moved"* | Click **Pull** to put your commits on top of the team's, then **Push**. |

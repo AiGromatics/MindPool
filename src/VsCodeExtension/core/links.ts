@@ -7,13 +7,14 @@ import { expandFolderPath, isInside, isSafeName } from './validation.ts';
 /**
  * Skill links. AI tools such as Claude Code only discover skills one level deep
  * (`~/.claude/skills/<name>/SKILL.md`), while MindPool keeps them in
- * `<team repository>/mindSkills/<skill>/`. When the `mindpool.linkSkillsTo` setting names
- * folders, every skill found in mindSkills gets a link in each of those folders: a symlink, or a
- * junction on Windows (junctions need no admin rights).
+ * `<team repository>/mindSkills/<skill>/`, or in a folder of the team repository for local
+ * skills. When the `mindpool.linkSkillsTo` setting names folders, every skill gets a link in
+ * each of those folders: a symlink, or a junction on Windows (junctions need no admin rights).
  *
- * Ownership is read from the file system: a symlink that points inside mindSkills belongs to
- * MindPool, so it is created, repointed and removed freely. Anything else with the same name (a
- * real folder, a link to somewhere else) is never touched and is reported instead.
+ * Ownership is read from the file system: a symlink that points inside the owner folder (the
+ * team repository) belongs to MindPool, so it is created, repointed and removed freely. Anything
+ * else with the same name (a real folder, a link to somewhere else) is never touched and is
+ * reported instead.
  */
 
 export const SKILL_FILE = 'SKILL.md';
@@ -33,8 +34,13 @@ export interface SkillFolder {
 }
 
 export interface LinkRequest {
-    /** The mindSkills folder. Links pointing inside it belong to MindPool. */
+    /** The mindSkills folder, which also keeps the link state file. */
     skillsDir: string;
+    /**
+     * Links pointing inside this folder belong to MindPool. Defaults to `skillsDir`; the engine
+     * passes the team repository, so links to local skills are MindPool's too.
+     */
+    ownerDir?: string;
     /** Absolute folders that must hold the links (see `resolveLinkTargets`). */
     targets: readonly string[];
     /** Installed skills, in skill.json order (first one wins on a name clash). */
@@ -157,7 +163,7 @@ async function writeState(skillsDir: string, previous: readonly string[], target
 }
 
 /** Brings one folder in line with `wanted`. Returns how many links are in place afterwards. */
-async function syncTarget(target: string, wanted: ReadonlyMap<string, SkillFolder>, skillsDir: string, result: LinkResult): Promise<number> {
+async function syncTarget(target: string, wanted: ReadonlyMap<string, SkillFolder>, ownerDir: string, result: LinkResult): Promise<number> {
     const inPlace = new Set<string>();
 
     // 1. Review MindPool's own links: keep the right ones, drop stale or repointed ones.
@@ -172,7 +178,7 @@ async function syncTarget(target: string, wanted: ReadonlyMap<string, SkillFolde
         } catch {
             continue;
         }
-        if (!isInside(skillsDir, pointsTo)) {
+        if (!isInside(ownerDir, pointsTo)) {
             continue; // not ours
         }
         if (samePath(wanted.get(entry.name)?.dir, pointsTo)) {
@@ -245,13 +251,14 @@ export async function syncSkillLinks(request: LinkRequest): Promise<LinkResult> 
         }
     }
 
+    const ownerDir = request.ownerDir ?? request.skillsDir;
     const previous = await readState(request.skillsDir);
     const stale = previous.filter((p) => !request.targets.some((t) => samePath(t, p)));
     for (const target of request.targets) {
-        result.targets.push({ path: target, linked: await syncTarget(target, wanted, request.skillsDir, result) });
+        result.targets.push({ path: target, linked: await syncTarget(target, wanted, ownerDir, result) });
     }
     for (const target of stale) {
-        await syncTarget(target, new Map(), request.skillsDir, result);
+        await syncTarget(target, new Map(), ownerDir, result);
     }
     try {
         await writeState(request.skillsDir, previous, request.targets);

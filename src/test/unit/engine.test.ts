@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { after, describe, test } from 'node:test';
 import { MindPoolEngine } from '../../VsCodeExtension/core/engine.ts';
 import { createGit } from '../../VsCodeExtension/core/git.ts';
+import { skillTemplate } from '../../VsCodeExtension/core/localSkills.ts';
 import type { PoolState } from '../../VsCodeExtension/core/types.ts';
 import { git, MemorySettings, Sandbox, skillJson, type Remote } from '../helpers.ts';
 
@@ -393,5 +394,125 @@ describe('MindPoolEngine: skill links (linkSkillsTo)', () => {
         const state = await w.engine.sync();
         assert.equal(state.phase, 'invalidConfig');
         assert.match(state.configError ?? '', /linkSkillsTo/);
+    });
+});
+
+describe('MindPoolEngine: local skills (a folder of the team repository)', () => {
+    let homes = 0;
+    const linkTarget = (): string => sandbox.path('homes', `local-${++homes}`, '.claude', 'skills');
+
+    test('used straight from the checkout, linked, and versioned with the team repository', async () => {
+        const target = linkTarget();
+        const w = world({ skills: ({ writer }) => ({ writer: { repository: writer.url, version: '^1.0.0' }, notes: { path: 'skills/notes' } }) });
+        w.team.commit({ 'skills/notes/SKILL.md': '# Notes v1\n' }, 'add the notes skill');
+        w.settings.values = { ...w.settings.values, linkSkillsTo: [target] };
+
+        let state = await w.engine.sync();
+        assert.equal(state.lastError, undefined);
+        const notes = skill(state, 'notes');
+        assert.equal(notes.health, 'ok');
+        assert.equal(notes.path, path.join(w.repoDir, 'skills', 'notes'));
+        assert.equal(notes.installedCommit, undefined);
+        assert.equal(existsSync(path.join(w.repoDir, 'mindSkills', 'notes')), false, 'nothing is downloaded');
+        assert.equal(readlinkSync(path.join(target, 'notes')), notes.path, 'the link points at the folder in the repository');
+        assert.deepEqual(state.links?.targets, [{ path: target, linked: 2 }]);
+
+        // A teammate improves it: the next sync brings it, like any other file of the repository.
+        w.team.commit({ 'skills/notes/SKILL.md': '# Notes v1.1\n' }, 'improve notes');
+        state = await w.engine.sync();
+        assert.equal(readFileSync(path.join(target, 'notes', 'SKILL.md'), 'utf8'), '# Notes v1.1\n');
+
+        // Editing it here is the normal workflow: a change to commit, never "local changes".
+        writeFileSync(path.join(notes.path, 'SKILL.md'), '# Notes v2\n');
+        state = await w.engine.refreshLocal();
+        assert.equal(skill(state, 'notes').health, 'ok');
+        assert.deepEqual(state.repo?.changes.map((c) => c.path), ['skills/notes/SKILL.md']);
+        state = await w.engine.commit('Rewrite notes', [], true);
+        assert.equal(git(w.team.url, 'show', 'main:skills/notes/SKILL.md'), '# Notes v2');
+        assert.equal(skill(state, 'notes').health, 'ok');
+    });
+
+    test('a missing folder is an error, logged once, and picked up as soon as it appears', async () => {
+        const w = world({ skills: () => ({ notes: { path: 'skills/notes' } }) });
+        let state = await w.engine.sync();
+        assert.equal(skill(state, 'notes').health, 'error');
+        assert.match(skill(state, 'notes').error ?? '', /skills\/notes does not exist in the team repository/);
+        const warnings = (): number => w.engine.state.log.filter((l) => l.message.startsWith('notes: ')).length;
+        assert.equal(warnings(), 1);
+        await w.engine.refreshLocal();
+        await w.engine.sync();
+        assert.equal(warnings(), 1, 'not logged again on every refresh');
+
+        sandbox.write(path.relative(sandbox.root, path.join(w.repoDir, 'skills', 'notes', 'SKILL.md')), '# Notes\n');
+        state = await w.engine.refreshLocal();
+        assert.equal(skill(state, 'notes').health, 'ok');
+        assert.equal(skill(state, 'notes').error, undefined);
+    });
+
+    test('addSkill creates a starter SKILL.md; a teammate gets it linked; remove keeps the folder', async () => {
+        const w = world();
+        await w.engine.sync();
+        let state = await w.engine.addSkill(' notes ', { kind: 'local', path: './skills/notes/' });
+        assert.equal(skill(state, 'notes').health, 'ok');
+        assert.deepEqual(state.repo?.changes.map((c) => c.path).sort(), ['skill.json', 'skills/notes/SKILL.md']);
+        assert.deepEqual(JSON.parse(readFileSync(path.join(w.repoDir, 'skill.json'), 'utf8')).skills.notes, { path: 'skills/notes' });
+        assert.ok(state.log.some((l) => l.message.includes('created skills/notes/SKILL.md')));
+        await w.engine.commit('Add the notes skill', [], true);
+
+        const target = linkTarget();
+        const teammate = new MindPoolEngine({
+            poolFolder: sandbox.path('pools', `local-mate-${counter}`),
+            git: createGit(),
+            settings: new MemorySettings({ repository: w.team.url, branch: 'main', linkSkillsTo: [target] }),
+        });
+        const theirs = await teammate.sync();
+        assert.equal(skill(theirs, 'notes').health, 'ok');
+        assert.equal(readFileSync(path.join(target, 'notes', 'SKILL.md'), 'utf8'), skillTemplate('notes'));
+
+        // An existing folder is added as it is, never overwritten.
+        sandbox.write(path.relative(sandbox.root, path.join(w.repoDir, 'skills', 'mine', 'SKILL.md')), '# mine\n');
+        state = await w.engine.addSkill('mine', { kind: 'local', path: 'skills/mine' });
+        assert.equal(readFileSync(path.join(w.repoDir, 'skills', 'mine', 'SKILL.md'), 'utf8'), '# mine\n');
+        assert.ok(state.log.some((l) => l.message.startsWith('Added mine (skills/mine) to skill.json')));
+
+        await assert.rejects(w.engine.addSkill('bad', { kind: 'local', path: 'mindSkills/writer' }), /holds the downloaded skills/);
+
+        state = await w.engine.removeSkill('notes');
+        assert.equal(state.skills.some((s) => s.name === 'notes'), false);
+        assert.ok(existsSync(path.join(w.repoDir, 'skills', 'notes', 'SKILL.md')), 'the folder stays in the repository');
+        assert.ok(state.log.some((l) => l.message.includes('Its folder skills/notes stays in the repository')));
+    });
+
+    test('turning a git skill into a local one prunes its download and repoints the link', async () => {
+        const target = linkTarget();
+        const w = world();
+        w.settings.values = { ...w.settings.values, linkSkillsTo: [target] };
+        await w.engine.sync();
+        assert.equal(readlinkSync(path.join(target, 'writer')), path.join(w.repoDir, 'mindSkills', 'writer'));
+
+        w.team.commit({ 'skill.json': skillJson({ writer: { path: 'skills/writer' }, reviewer: w.reviewer.url }), 'skills/writer/SKILL.md': '# Writer, in-house\n' }, 'bring writer in-house');
+        const state = await w.engine.sync();
+        assert.equal(skill(state, 'writer').health, 'ok');
+        assert.equal(existsSync(path.join(w.repoDir, 'mindSkills', 'writer')), false, 'the old download is pruned');
+        assert.deepEqual(state.orphans, []);
+        assert.equal(readlinkSync(path.join(target, 'writer')), path.join(w.repoDir, 'skills', 'writer'));
+        assert.equal(readFileSync(path.join(target, 'writer', 'SKILL.md'), 'utf8'), '# Writer, in-house\n');
+    });
+
+    test('a committed symlink out of the repository is refused and never linked', { skip: process.platform === 'win32' }, async () => {
+        const target = linkTarget();
+        const outside = sandbox.path(`secrets-${counter + 1}`);
+        sandbox.write(path.relative(sandbox.root, path.join(outside, 'SKILL.md')), '# not for the AI\n');
+        const w = world({ skills: () => ({ evil: { path: 'skills/evil' } }) });
+        mkdirSync(path.join(w.team.work, 'skills'), { recursive: true });
+        symlinkSync(outside, path.join(w.team.work, 'skills', 'evil'), 'dir');
+        w.team.commit({}, 'sneaky link');
+        w.settings.values = { ...w.settings.values, linkSkillsTo: [target] };
+
+        const state = await w.engine.sync();
+        assert.ok(lstatSync(path.join(w.repoDir, 'skills', 'evil')).isSymbolicLink(), 'the clone has the symlink');
+        assert.equal(skill(state, 'evil').health, 'error');
+        assert.match(skill(state, 'evil').error ?? '', /points outside the team repository/);
+        assert.equal(existsSync(path.join(target, 'evil')), false);
     });
 });

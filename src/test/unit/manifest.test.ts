@@ -31,6 +31,29 @@ describe('parseSkillSpec', () => {
         assert.match(parseSkillSpec('https://x/a.git#bad ref').error ?? '', /not a valid git ref/);
     });
 
+    test('local form: a folder of the team repository, normalised', () => {
+        assert.deepEqual(parseSkillSpec({ path: 'skills/release-notes' }).spec, { kind: 'local', path: 'skills/release-notes' });
+        assert.deepEqual(parseSkillSpec({ path: ' ./skills\\notes/ ' }).spec, { kind: 'local', path: 'skills/notes' });
+        assert.deepEqual(parseSkillSpec({ path: 'skills' }).spec, { kind: 'local', path: 'skills' }, 'a whole collection folder');
+    });
+
+    test('local form errors: outside the repository, mindSkills, .git, mixed with a repository', () => {
+        const error = (path: unknown, extra: Record<string, unknown> = {}): string => parseSkillSpec({ path, ...extra }).error ?? '';
+        assert.match(error('../other/skill'), /stay inside the team repository/);
+        assert.match(error('skills/../../x'), /stay inside the team repository/);
+        assert.match(error('/etc/skills'), /must be relative/);
+        assert.match(error('C:\\skills'), /must be relative/);
+        assert.match(error('~/skills'), /must be relative/);
+        assert.match(error('./'), /not the repository itself/);
+        assert.match(error(''), /Path is required/);
+        assert.match(error('mindSkills/writer'), /holds the downloaded skills/);
+        assert.match(error('MindSkills'), /holds the downloaded skills/);
+        assert.match(error('skills/.git/hooks'), /must not point into .git/);
+        assert.match(error(7), /"path" must be a string/);
+        assert.match(error('skills/x', { repository: 'https://x/a.git' }), /either "path".*or "repository", not both \(found path, repository\)/);
+        assert.match(error('skills/x', { tag: 'v1' }), /not both/);
+    });
+
     test('specToJson round-trips through parseSkillSpec', () => {
         const specs = [
             { repository: 'https://x/a.git', kind: 'default' as const },
@@ -38,6 +61,7 @@ describe('parseSkillSpec', () => {
             { repository: 'https://x/a.git', kind: 'tag' as const, value: 'v1.0.0' },
             { repository: 'https://x/a.git', kind: 'version' as const, value: '^1.0.0' },
             { repository: 'https://x/a.git', kind: 'ref' as const, value: 'stable' },
+            { kind: 'local' as const, path: 'skills/notes' },
         ];
         for (const spec of specs) {
             assert.deepEqual(parseSkillSpec(specToJson(spec)).spec, spec);
@@ -47,6 +71,7 @@ describe('parseSkillSpec', () => {
     test('describeSpec', () => {
         assert.equal(describeSpec({ repository: 'u', kind: 'version', value: '^2' }), 'version ^2');
         assert.equal(describeSpec({ repository: 'u', kind: 'default' }), 'default branch');
+        assert.equal(describeSpec({ kind: 'local', path: 'skills/x' }), 'in this repository');
         assert.equal(describeSpec(undefined), '');
     });
 });
@@ -58,14 +83,18 @@ describe('parseManifest', () => {
                 good: 'https://x/good.git',
                 '../escape': 'https://x/evil.git',
                 broken: { repository: 'https://x/b.git', version: 'nope' },
+                notes: { path: 'skills/notes' },
+                escape: { path: '../../.ssh' },
             }),
         );
         assert.equal(result.manifest?.name, 'team-skills');
         const entries = result.manifest?.entries ?? [];
-        assert.equal(entries.length, 3);
+        assert.equal(entries.length, 5);
         assert.equal(entries[0]?.spec?.kind, 'default');
         assert.match(entries[1]?.error ?? '', /not a valid skill name/);
         assert.match(entries[2]?.error ?? '', /semver range/);
+        assert.deepEqual(entries[3]?.spec, { kind: 'local', path: 'skills/notes' });
+        assert.match(entries[4]?.error ?? '', /stay inside the team repository/);
     });
 
     test('file-level errors', () => {
@@ -95,6 +124,11 @@ describe('editing skill.json', () => {
         assert.deepEqual(raw.skills.first, { repository: 'https://x/first.git', branch: 'dev' });
         assert.deepEqual(raw.skills.second, { repository: 'https://x/second.git', version: '^1.0.0' });
 
+        const written = await upsertSkill(repo, 'notes', { kind: 'local', path: './skills/notes/' });
+        assert.deepEqual(written, { kind: 'local', path: 'skills/notes' }, 'returns the normalised spec');
+        assert.deepEqual(JSON.parse(readFileSync(sandbox.path('repo/skill.json'), 'utf8')).skills.notes, { path: 'skills/notes' });
+        assert.equal(await removeSkill(repo, 'notes'), true);
+
         assert.equal(await removeSkill(repo, 'first'), true);
         assert.equal(await removeSkill(repo, 'first'), false);
         raw = JSON.parse(readFileSync(sandbox.path('repo/skill.json'), 'utf8'));
@@ -107,5 +141,6 @@ describe('editing skill.json', () => {
         sandbox.write('repo2/.keep', '');
         await assert.rejects(upsertSkill(repo, '../x', { repository: 'https://x/a.git', kind: 'default' }), /not a valid skill name/);
         await assert.rejects(upsertSkill(repo, 'ok', { repository: 'https://x/a.git', kind: 'tag', value: 'bad tag' }), /not a valid git ref/);
+        await assert.rejects(upsertSkill(repo, 'ok', { kind: 'local', path: '../outside' }), /stay inside the team repository/);
     });
 });

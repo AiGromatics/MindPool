@@ -32,9 +32,10 @@ works the same way.
   VS Code settings, and the dashboard fills them in for you.
 - It clones the repository into the pool folder and keeps it in sync, pulling new commits
   automatically.
-- The repository's `skill.json` lists the skills, like `dependencies` in a `package.json`. Every
-  skill is downloaded via git into **`mindSkills/`**, a folder that is never committed. Only the
-  team settings get pushed.
+- The repository's `skill.json` lists the skills, like `dependencies` in a `package.json`. A
+  skill with its own repository is downloaded via git into **`mindSkills/`**, a folder that is
+  never committed. A skill with no repository of its own can live in a folder of the team
+  repository instead ([local skills](#local-skills)).
 - On every sync, MindPool checks for **newer skill versions** and installs them.
 - **Pull**, **commit** and **push** right from the dashboard. For anything more complicated, one
   click **opens the repository in a new VS Code window**.
@@ -55,6 +56,8 @@ installs the skills.
 ~/MindPool/                  ← pool folder (setting: mindpool.poolFolder)
 └── team-skills/             ← the cloned team repository (Git, setting: mindpool.repository)
     ├── skill.json           ← the skills the team shares (committed)
+    ├── skills/              ← local skills, committed with the team repository
+    │   └── release-notes/
     └── mindSkills/          ← downloaded skills (git-excluded, never pushed)
         ├── code-review/
         └── pdf-tools/
@@ -110,8 +113,9 @@ junction on Windows.
   skills into the pool folder itself, which is handy when the pool folder is `~/.claude/skills`.
 - Links follow `skill.json`: they're added, repointed and removed on every sync, and emptying
   `mindpool.linkSkillsTo` removes them.
-- MindPool only touches links that point into `mindSkills/`. A real folder, or someone else's
-  link, with the same name is left alone and reported in the **Skills** card.
+- MindPool only touches links that point into the team repository (`mindSkills/` or a local
+  skill folder). A real folder, or someone else's link, with the same name is left alone and
+  reported in the **Skills** card.
 - Folders inside the team repository are refused, because the links would show up as changes.
 
 ## `skill.json`
@@ -124,7 +128,8 @@ junction on Windows.
         "pdf-tools":   "https://github.com/acme/pdf-tools.git#^2.1.0",
         "writer":      { "repository": "git@github.com:acme/writer.git", "branch": "develop" },
         "planner":     { "repository": "https://github.com/acme/planner.git", "tag": "v1.4.0" },
-        "translator":  { "repository": "https://github.com/acme/translator.git", "version": "~1.2" }
+        "translator":  { "repository": "https://github.com/acme/translator.git", "version": "~1.2" },
+        "release-notes": { "path": "skills/release-notes" }
     }
 }
 ```
@@ -137,6 +142,7 @@ junction on Windows.
 | `{ "tag": "v1.4.0" }`        | exactly that tag                       | stays pinned and**reports** newer releases                 |
 | `{ "version": "^1.2.0" }`    | highest tag matching the semver range  | **upgrades inside the range**, reports versions outside it |
 | `"url#ref"` / `"url#^1.2.0"` | shorthand: a tag or branch, or a range | as above                                                   |
+| `{ "path": "skills/x" }`     | nothing: the folder of the team repository is used as it is | follows the team repository's branch or release tag |
 
 Ranges work like npm's: `^1.2.0`, `~1.2`, `>=2 <3`, `1.x`, `1.0.0 - 2.0.0` and `^1 || ^2`. A
 leading `v` in tags is fine.
@@ -148,6 +154,31 @@ Safety rules:
 - Skills removed from `skill.json` are pruned from `mindSkills/`. That only happens when the file
   is valid, and never when the folder has local changes.
 
+### Local skills
+
+Not every skill needs a Git repository of its own. A skill your team writes for itself can live
+in a folder of the team repository and be declared with `path`:
+
+```json
+"release-notes": { "path": "skills/release-notes" }
+```
+
+- **Nothing is downloaded.** The folder in the team repository is the skill. With
+  [`mindpool.linkSkillsTo`](#skill-links) set, the link points straight at it.
+- **Editing is the normal workflow.** Changes show up in the **Changes** card. Commit and push
+  them, and teammates get them on their next sync. The skill shows *uncommitted changes* until
+  you do.
+- **Versioned with the team repository.** It follows `mindpool.branch`, or `mindpool.tag`, which
+  makes it read-only like the rest of the checkout. To give a skill its own release cycle, move it
+  to its own repository.
+- **The folder** holds a `SKILL.md`, or one sub-folder per skill (`"path": "skills"` links every
+  `skills/<name>/SKILL.md`). It must be relative, stay inside the repository and be outside
+  `mindSkills/`. A symlink that leads outside the repository is refused.
+- **Add one from the dashboard:** **＋** → **This repository**. If the folder doesn't exist yet,
+  MindPool creates it with a starter `SKILL.md` and opens it.
+- **Removing it** only removes the `skill.json` entry. The folder stays in the repository, and
+  MindPool never deletes it.
+
 ## The dashboard
 
 ![The MindPool sidebar: the Repository card with Sync, Pull, Push and Open, the Changes card and the Skills list.](docs/images/dashboard.png)
@@ -157,7 +188,7 @@ Safety rules:
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Repository** | See branch or tag, HEAD, how many commits to push and pull, and last sync. Use**Sync**, **Pull** (rebase), **Push** and **Open** (new window). Adjust settings with ⚙.                                                                    |
 | **Changes**    | Tick the files to include, write a message, then**Commit** or **Commit & Push** (⌘/Ctrl+Enter).                                                                                                                                           |
-| **Skills**     | Shows status per skill (up to date, update ready, local changes, error) and newer versions. Install, reinstall, reveal or remove a skill.**＋** adds one with a guided form that checks the repository and suggests its branches and tags. |
+| **Skills**     | Shows status per skill (up to date, update ready, local changes, error) and newer versions. Install, reinstall, reveal or remove a skill.**＋** adds one with a guided form: a git repository (it checks the repository and suggests its branches and tags) or a folder of the team repository. |
 | **Activity**   | Shows what happened and when. The full git output is in the*MindPool* output channel.                                                                                                                                                      |
 
 The status bar shows the pool's health at a glance. Click it to open the dashboard.
@@ -274,6 +305,7 @@ src/
     │   ├── poolRepository.ts    clone / fetch / fast-forward / pull / commit / push / tags
     │   ├── skillManager.ts      resolve versions (ls-remote) and shallow installs into mindSkills
     │   ├── links.ts             linkSkillsTo: one link per skill (e.g. in ~/.claude/skills)
+    │   ├── localSkills.ts       skills kept in a folder of the team repository ("path")
     │   ├── config.ts            repository settings: validation and change detection
     │   ├── manifest.ts          skill.json
     │   ├── semver.ts            npm-style ranges

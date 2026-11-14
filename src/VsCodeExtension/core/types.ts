@@ -31,7 +31,7 @@ export interface PoolConfig {
 }
 
 /**
- * How a skill version is selected:
+ * How the version of a git skill is selected:
  * - `default`: the remote default branch (HEAD)
  * - `branch`: latest commit of a branch
  * - `tag`: an exact tag (pinned; newer tags are only reported)
@@ -40,11 +40,24 @@ export interface PoolConfig {
  */
 export type SkillRefKind = 'default' | 'branch' | 'tag' | 'version' | 'ref';
 
-export interface SkillSpec {
+/** A skill with its own git repository, downloaded into mindSkills. */
+export interface GitSkillSpec {
     repository: string;
     kind: SkillRefKind;
     value?: string;
 }
+
+/**
+ * A skill committed inside the team repository itself: `{ "path": "skills/<name>" }`. Nothing
+ * is downloaded. It is versioned, pulled and pushed with the team repository.
+ */
+export interface LocalSkillSpec {
+    kind: 'local';
+    /** Folder relative to the team repository root, normalised with `/` separators. */
+    path: string;
+}
+
+export type SkillSpec = GitSkillSpec | LocalSkillSpec;
 
 export interface ManifestEntry {
     name: string;
